@@ -59,6 +59,7 @@ class CommandDispatcher {
 
  private:
   struct QueuedCommand {
+    uint32_t queuedAtMs;
     CommandSource source;
     char requestId[AppConfig::REQUEST_ID_MAX_BYTES + 1];
     char line[AppConfig::COMMAND_MAX_BYTES + 1];

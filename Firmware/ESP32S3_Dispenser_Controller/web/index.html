@@ -64,6 +64,14 @@
           <button id="motorPulse" type="button" class="primary">Pulse</button>
         </div>
       </fieldset>
+      <fieldset class="motorControls">
+        <legend>GPIO push button</legend>
+        <label>Button pin<select id="gpioButtonPin"><option value="-1">Disabled</option></select></label>
+        <button id="gpioButtonSave" type="button">Save button pin</button>
+        <button id="gpioButtonHold" type="button" class="primary" disabled>Hold to activate</button>
+        <p id="gpioButtonStatus" class="hint" role="status">Connect to configure a spare GPIO.</p>
+        <p class="hint">HIGH while held, LOW on release. Works without arming. No total time limit; loss of the hold signal turns it off within 1 second. Disarm to assign an unused pin.</p>
+      </fieldset>
       <button id="useHourLimit">Remove saved time limits</button>
       <p class="safetyNote">Arming never activates the output. Every dispense command has a hard time limit, and STOP ALL cancels the output and disarms the controller.</p>
     </section><div class="presetHead"><span class="kicker">Quick access</span><h2>Command presets</h2><p class="hint">Choose to prefill. Review, then send.</p></div><div class="presetSearch"><label class="fieldLabel" for="presetSearch">Find a preset</label><input id="presetSearch" type="search" placeholder="Name or command…" autocomplete="off" spellcheck="false"><span id="presetCount" class="hint" role="status"></span><p id="presetEmpty" class="hint" hidden>No matching presets. Try a command name such as Status.</p></div><div id="presetGroups"></div></aside></div>

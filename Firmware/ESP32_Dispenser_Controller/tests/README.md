@@ -53,6 +53,15 @@ environment. Put compiler outputs outside the sketch directory.
 
 ## Console and bridge
 
+The shared GPIO-button browser regression is run from the repository root with
+`node ESP32_Dispenser_Controller/tests/gpio_button.spec.cjs`. It exercises both
+dispenser variants' source and embedded minified pages: pin assignment, mouse
+holds, release outside the button, touch cancellation, keyboard, focus loss,
+Stop all, and priority release while a start acknowledgement is delayed.
+The classic host dispenser test also simulates 25 minutes of renewals,
+lease expiry, late/reordered messages, transport ownership, pin conflicts,
+saved assignment, disabled boot, and timer rollover.
+
 With Node.js, Playwright, and Chrome installed:
 Run `npm ci` in `ESP32_Dispenser_Controller` first to install the pinned
 build-only JavaScript minifier. Existing generated firmware assets require no

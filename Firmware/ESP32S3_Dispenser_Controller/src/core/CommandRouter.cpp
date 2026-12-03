@@ -105,7 +105,7 @@ void CommandRouter::submit(
   );
 
   const bool emergencyStop = command.equalsIgnoreCase("StopAll");
-  const bool safetyCommand = emergencyStop || TextUtil::isMotorStop(command) ||
+  const bool safetyCommand = emergencyStop || TextUtil::startsWithIgnoreCase(command, "ButtonRelease:") || TextUtil::isMotorStop(command) ||
     command.equalsIgnoreCase("RoutineStop") || command.equalsIgnoreCase("GeoStop") ||
     command.equalsIgnoreCase("DispenseStop") || command.equalsIgnoreCase("Disarm");
   if (rebootPending_ && !safetyCommand) {

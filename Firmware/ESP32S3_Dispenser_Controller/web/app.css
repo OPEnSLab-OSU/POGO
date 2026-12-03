@@ -286,3 +286,5 @@ code { color: var(--accent); }
 .driverJump{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:10px 0 6px}
 .driverJump>span{font-size:.68rem;color:var(--muted,#91a5b8);margin-right:auto}
 .driverJump button{padding:5px 8px;font-size:.72rem}
+#gpioButtonHold { touch-action: none; user-select: none; -webkit-user-select: none; }
+#gpioButtonHold[aria-pressed="true"] { background: #ad361c; color: #fff; }

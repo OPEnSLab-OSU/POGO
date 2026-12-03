@@ -357,7 +357,7 @@ constexpr uint32_t BLE_IDLE_COMMAND_SUBMIT_MS = 140;
 constexpr uint32_t BLE_TX_MIN_FREE_HEAP_BYTES = 10500;
 constexpr uint32_t BLE_TX_MIN_LARGEST_BLOCK_BYTES = 5000;
 constexpr uint32_t BLE_TX_PRESSURE_WARNING_INTERVAL_MS = 5000;
-constexpr size_t BLE_DIRECT_OUTPUT_BUFFER_BYTES = 2816;
+constexpr size_t BLE_DIRECT_OUTPUT_BUFFER_BYTES = (DRONE_CFG_ENABLE_TMC2209 || DRONE_CFG_ENABLE_DRV8871) ? 4352 : 3072;
 // BluetoothSerial.begin() returns before the asynchronous SPP init callback has
 // necessarily completed. Do not call GAP or BLE APIs until isReady() succeeds.
 constexpr uint32_t BLUETOOTH_READY_TIMEOUT_MS = 5000;
@@ -397,7 +397,7 @@ constexpr size_t EVENT_TEXT_BYTES = 192;
 constexpr uint8_t WEB_EVENT_DEFAULT_LIMIT = 4;
 constexpr uint8_t WEB_EVENT_MAX_LIMIT = 6;
 constexpr uint32_t WEB_STATE_CACHE_INTERVAL_MS = 800;
-constexpr size_t WEB_STATE_JSON_BUDGET_BYTES = (DRONE_CFG_ENABLE_TMC2209 || DRONE_CFG_ENABLE_DRV8871) ? 4096 : 2560;
+constexpr size_t WEB_STATE_JSON_BUDGET_BYTES = (DRONE_CFG_ENABLE_TMC2209 || DRONE_CFG_ENABLE_DRV8871) ? 4096 : 2816;
 constexpr size_t WEB_EVENT_JSON_BUDGET_BYTES = 768;
 // Embedded portal responses are paced from PROGMEM so Wi-Fi/BLE coexistence
 // never retains an entire TCP window of page data.

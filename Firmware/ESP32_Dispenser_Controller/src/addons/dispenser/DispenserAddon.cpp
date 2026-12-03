@@ -82,8 +82,19 @@ void DispenserAddon::begin() {
     loadSettings();
   }
 
-  // Set the output latch before selecting OUTPUT mode to minimize a boot-time
-  // pulse. The external analog-switch circuit must still provide a hardware
+  // The independent momentary output also boots LOW, regardless of payload polarity.
+  Preferences buttonPrefs;
+  if (buttonPrefs.begin("gpio-button", true)) {
+    const int pin = buttonPrefs.getInt("pin", -1);
+    buttonPrefs.end();
+    if (buttonPinAvailable(pin)) {
+      buttonPin_ = pin;
+      digitalWrite(pin, LOW); pinMode(pin, OUTPUT);
+    }
+  }
+
+  // Set the latch before OUTPUT mode to minimize a boot-time pulse.
+  // The external analog-switch circuit must still provide a hardware
   // inactive bias while the ESP32 itself is reset or unpowered.
   for (uint8_t i = 0; i < pinCount_; ++i) applyInactivePin(pins_[i]);
 
@@ -115,6 +126,8 @@ void DispenserAddon::service() {
   }
 
   const uint32_t now = millis();
+  if (buttonActive_ && (static_cast<uint32_t>(now - buttonRenewedAt_) >= 1000 || !interlockOpen()))
+    releaseButton();
   const uint32_t serviceGapMs = static_cast<uint32_t>(now - lastServiceAtMs_);
   if (serviceGapMs > maxServiceGapMs_) {
     maxServiceGapMs_ = serviceGapMs;
@@ -183,6 +196,7 @@ bool DispenserAddon::handleCommand(
 ) {
   String work = command;
   work.trim();
+  if (buttonCommand(work, source, requestId)) return true;
   if (work.equalsIgnoreCase("DriverPinsStatus")) {
     publish(EventLevel::STATUS, source, requestId, pendingWiring_.stateJson() +
       (wiringPending_ ? " reboot required" : " active"));
@@ -198,6 +212,9 @@ bool DispenserAddon::handleCommand(
     if (work.equalsIgnoreCase("DriverPinsReset")) candidate.defaults();
     else if (!candidate.update(work, reason)) { error(source, requestId, reason); return true; }
     if (!candidate.valid(reason)) { error(source, requestId, reason); return true; }
+    if (buttonPin_ >= 0 && candidate.owns(buttonPin_)) {
+      error(source, requestId, "driver pin overlaps the hold button"); return true;
+    }
     for (uint8_t i = 0; i < pinCount_; ++i) {
       if (candidate.owns(pins_[i])) { error(source, requestId, "driver pin overlaps a configured payload output"); return true; }
     }
@@ -213,7 +230,7 @@ bool DispenserAddon::handleCommand(
     uint32_t limit = AppConfig::TMC2209_MAX_RUN_MS;
     if (maxPulseMs_ && maxPulseMs_ < limit) limit = maxPulseMs_;
     if (armed_ && armTimeoutMs_ && remainingArmMs(millis()) < limit) limit = remainingArmMs(millis());
-    if (tmc_.command(work, armed_, ready, dispensing_, limit, message, success)) {
+    if (tmc_.command(work, armed_, ready, dispensing_ || buttonActive_, limit, message, success)) {
       publish(success ? EventLevel::STATUS : EventLevel::ERROR, source, requestId, message);
       return true;
     }
@@ -222,7 +239,7 @@ bool DispenserAddon::handleCommand(
     String readiness, message; bool success = false;
     uint32_t limit = motorRunLimit();
     if (armed_ && armTimeoutMs_ && remainingArmMs(millis()) < limit) limit = remainingArmMs(millis());
-    if (drv_.command(work, armed_, canStartRoutine(readiness), dispensing_, limit, message, success)) {
+    if (drv_.command(work, armed_, canStartRoutine(readiness), dispensing_ || buttonActive_, limit, message, success)) {
       publish(success ? EventLevel::STATUS : EventLevel::ERROR, source, requestId, message); return true;
     }
   }
@@ -563,21 +580,97 @@ bool DispenserAddon::handleCommand(
   return false;
 }
 
+bool DispenserAddon::buttonPinAvailable(int pin) const {
+  if (pin >= 0 && pin == buttonPin_) return true;
+  String reason;
+  if (pin < 0 || pin == AppConfig::PIN_DISPENSER || !validatePin(pin, reason) || ownsPin(pin)) return false;
+  // Saved payload profiles must remain selectable without sharing this output.
+  for (const StoredProfile &profile : profiles_)
+    if (profile.used) for (uint8_t i = 0; i < profile.pinCount; ++i)
+      if (profile.pins[i] == pin) return false;
+  return true;
+}
+
+bool DispenserAddon::buttonTokenClosed(const String &token) const {
+  for (const auto &closed : buttonClosedTokens_)
+    if (strcmp(closed, token.c_str()) == 0) return true;
+  return false;
+}
+
+void DispenserAddon::closeButtonToken(const String &token) {
+  if (!token.length() || buttonTokenClosed(token)) return;
+  token.toCharArray(buttonClosedTokens_[buttonClosedCursor_], sizeof(buttonClosedTokens_[0]));
+  buttonClosedCursor_ = (buttonClosedCursor_ + 1) % 8;
+}
+
+void DispenserAddon::releaseButton() {
+  if (buttonPin_ >= 0) digitalWrite(buttonPin_, LOW);
+  if (buttonActive_) closeButtonToken(buttonToken_);
+  buttonActive_ = false;
+}
+
+bool DispenserAddon::buttonCommand(const String &command, CommandSource source, const String &requestId) {
+  if (TextUtil::startsWithIgnoreCase(command, "ButtonPin:")) {
+    const String value = command.substring(10);
+    long pin = -1;
+    if (!value.equalsIgnoreCase("OFF") && (!TextUtil::parseLong(value, pin) || pin < 0 || pin > 48 || !buttonPinAvailable(pin))) {
+      error(source, requestId, "hold button needs an unused available GPIO or OFF"); return true;
+    }
+    if (armed_ || isBusy()) { error(source, requestId, "disarm and release outputs before assigning the button"); return true; }
+    Preferences prefs;
+    if (!prefs.begin("gpio-button", false)) { error(source, requestId, "could not save button pin"); return true; }
+    const bool saved = prefs.putInt("pin", pin) == sizeof(int32_t) && prefs.getInt("pin", -2) == pin;
+    prefs.end();
+    if (!saved) { error(source, requestId, "could not verify button pin"); return true; }
+    releaseButton();
+    if (buttonPin_ >= 0 && buttonPin_ != pin) pinMode(buttonPin_, INPUT);
+    buttonPin_ = static_cast<int>(pin);
+    if (buttonPin_ >= 0) { digitalWrite(buttonPin_, LOW); pinMode(buttonPin_, OUTPUT); }
+    publish(EventLevel::STATUS, source, requestId, "Hold button pin saved; output LOW");
+    return true;
+  }
+  const bool hold = TextUtil::startsWithIgnoreCase(command, "ButtonHold:");
+  const bool release = TextUtil::startsWithIgnoreCase(command, "ButtonRelease:");
+  if (!hold && !release) return false;
+  const String token = command.substring(hold ? 11 : 14);
+  if (!token.length() || token.length() > 24) { error(source, requestId, "invalid hold token"); return true; }
+  for (size_t i = 0; i < token.length(); ++i)
+    if (!isalnum(static_cast<unsigned char>(token[i])) && token[i] != '-' && token[i] != '_') {
+      error(source, requestId, "invalid hold token"); return true;
+    }
+  if (buttonActive_ && static_cast<uint32_t>(millis() - buttonRenewedAt_) >= 1000) releaseButton();
+  if (release) {
+    if (!buttonActive_ || (token == buttonToken_ && source == buttonSource_)) {
+      releaseButton(); closeButtonToken(token);
+    }
+    return true;
+  }
+  if (!initialized_ || buttonPin_ < 0 || faulted_ || wiringPending_ || !interlockOpen() ||
+      (!buttonActive_ && (buttonTokenClosed(token) || isBusy())) ||
+      (buttonActive_ && (token != buttonToken_ || source != buttonSource_))) {
+    error(source, requestId, "hold button unavailable or press already released"); return true;
+  }
+  buttonToken_ = token; buttonSource_ = source;
+  buttonRenewedAt_ = millis(); buttonActive_ = true;
+  digitalWrite(buttonPin_, HIGH);
+  return true;
+}
+
 bool DispenserAddon::stopAll(CommandSource source, const String &requestId) {
   disarm(source, requestId, "StopAll", true, false);
-  return !dispensing_ && !armed_;
+  return !buttonActive_ && !dispensing_ && !armed_;
 }
 
 bool DispenserAddon::isBusy() const {
-  return dispensing_ || drv_.busy() || tmc_.busy();
+  return buttonActive_ || dispensing_ || drv_.busy() || tmc_.busy();
 }
 
 bool DispenserAddon::hasActiveOutput() const {
-  return dispensing_ || drv_.busy() || tmc_.busy();
+  return isBusy();
 }
 
 bool DispenserAddon::hasTimedOperationActive() const {
-  return dispensing_ || armed_ || drv_.busy() || tmc_.busy();
+  return armed_ || isBusy();
 }
 
 bool DispenserAddon::canStartRoutine(String &reason) const {
@@ -616,6 +709,8 @@ bool DispenserAddon::blocksExternalCommandDuringRoutine(const String &command) c
     TextUtil::startsWithIgnoreCase(work, "MotorLevel:") ||
 #endif
     work.equalsIgnoreCase("Arm") ||
+    TextUtil::startsWithIgnoreCase(work, "ButtonPin:") ||
+    TextUtil::startsWithIgnoreCase(work, "ButtonHold:") ||
     work.equalsIgnoreCase("DispenserArm") ||
     work.equalsIgnoreCase("GPIO26:ON") ||
     work.equalsIgnoreCase("DispenserSave") ||
@@ -663,6 +758,15 @@ bool DispenserAddon::canRunRoutineFor(uint64_t durationMs, String &reason) const
 }
 
 void DispenserAddon::appendStateJson(String &json, bool compact) const {
+  char button[80];
+  snprintf(button, sizeof(button), ",\"gpioButton\":{\"pin\":%d,\"active\":%s,\"availablePins\":[", buttonPin_, buttonActive_ ? "true" : "false");
+  json += button;
+  bool firstButtonPin = true;
+  for (int pin = 0; pin <= 48; ++pin) if (buttonPinAvailable(pin)) {
+    if (!firstButtonPin) json += ',';
+    firstButtonPin = false; json += String(pin);
+  }
+  json += "]}";
   const uint32_t now = millis();
   char fields[512];
   snprintf(fields, sizeof(fields),
@@ -717,7 +821,7 @@ void DispenserAddon::publishHelp(
     source, requestId);
   events.publish(
     EventLevel::STATUS,
-    "Dispenser: Arm Disarm Dispense:ms DispensePin:pin,ms DispenseStop DispenserStatus StopAll",
+    "Dispenser: Arm Disarm Dispense:ms DispensePin:pin,ms DispenseStop DispenserStatus StopAll. Button: ButtonPin:gpio|OFF ButtonHold:token ButtonRelease:token",
     source,
     requestId
   );
@@ -797,7 +901,7 @@ bool DispenserAddon::startDispense(
       return false;
     }
   }
-  if (dispensing_ || drv_.busy() || tmc_.busy()) {
+  if (isBusy()) {
     error(
       source,
       requestId,
@@ -866,6 +970,7 @@ void DispenserAddon::stopDispense(
   (void)brakeMotor;
   drv_.stop();
   const bool wasDispensing = dispensing_;
+  releaseButton();
   writeOutput(false);
   activePin_ = -1;
   dispensing_ = false;
@@ -959,6 +1064,7 @@ bool DispenserAddon::interlockOpen() const {
 }
 
 bool DispenserAddon::validatePin(int pin, String &reason) const {
+  if (pin >= 0 && pin == buttonPin_) { reason = "GPIO is assigned to the hold button"; return false; }
   if (!isSafeOutputCandidate(pin)) {
     reason = "GPIO" + String(pin) + " is not in the conservative dispenser output allowlist";
     return false;

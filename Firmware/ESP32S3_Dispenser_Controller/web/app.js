@@ -2,6 +2,7 @@
 "use strict";
 let browserHeartbeat = null;
 let motorDriverControls = null;
+let gpioButton = null;
 
 const BLE_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const BLE_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";
@@ -263,6 +264,7 @@ function buildCommandMenu() {
 }
 
 function updateActions() {
+  gpioButton?.refresh();
   motorDriverControls?.refresh();
   const ble = usingBle();
   const addon = state.latest?.addon || {};
@@ -451,7 +453,7 @@ function renderState(data) {
 async function postHttpNow(body,id,fast,epoch=state.commandGeneration) {
   const clean=String(body||"").replace(/\r/g,"").trim();if(!clean)throw new Error("Empty command");
   let last;
-  const heartbeat = /^Heartbeat:/i.test(clean);
+  const heartbeat = /^(Heartbeat|ButtonHold):/i.test(clean);
   const timeout=heartbeat?1800:fast?3200:6500,delays=heartbeat||fast?[0]:[0,400,1000];
   const sentAt=performance.now(),relaySession=window.ESP32_REMOTE?.session,deviceSession=state.latest?.uplink?.session;
   state.httpQuietUntil=Date.now()+timeout+300;
@@ -519,6 +521,9 @@ function writeBle(text, characteristic = state.bleRx) {
 async function runCommand(body, fast = false) {
   const clean = String(body || "").trim();
   if (!clean) throw new Error("Empty command");
+  if (/^(StopAll|RoutineStop|GeoStop|DispenseStop|Disarm|Reboot)$/i.test(clean))
+    gpioButton?.stop(false);
+  if (/^ButtonRelease:/i.test(clean)) { fast = true; ++state.commandGeneration; }
   if (/^(MotorStop|MotorCoast|TMCStop|TMCDisable)(?::[1-4])?$/i.test(clean)) {
     fast = true;
     ++state.commandGeneration;
@@ -566,6 +571,7 @@ function handleBleData(event) {
 }
 
 function bleDisconnected() {
+  gpioButton?.stop(false);
   stopTestGps();
   const wasBle = state.transport === "ble" || state.bleRx || state.bleTx;
   state.transport = "http";
@@ -1173,7 +1179,7 @@ function installRemoteConsole() {
   }
 
   function relayAlive(){return Date.now()-Math.max(lastFrame,state.lastContact||0)<12000}
-  function priorityStop(body){return /^(StopAll|Disarm|DispenserDisarm|DispenserOff|RoutineStop|GeoStop|DispenseStop|GPIO26:OFF)$/i.test(String(body).trim())}
+  function priorityStop(body){return /^(StopAll|Disarm|DispenserDisarm|DispenserOff|RoutineStop|GeoStop|DispenseStop|GPIO26:OFF|ButtonRelease:[A-Za-z0-9_-]{1,24})$/i.test(String(body).trim())}
   function streamLive(){return socket?.readyState===1&&lastFrame>0&&Date.now()-lastFrame<12000}
   function connectionLabel(){
     const uplink=state.latest?.uplink;
@@ -1644,6 +1650,94 @@ function installMotorDriverControls() {
   return {refresh,saveRoutine,routineMode(kind){routine.hidden=kind!=='tmcPulse';}};
 }
 
+function installGpioButton() {
+  const pin = document.getElementById("gpioButtonPin");
+  const save = document.getElementById("gpioButtonSave");
+  const button = document.getElementById("gpioButtonHold");
+  const status = document.getElementById("gpioButtonStatus");
+  let press = null, timer = null, releasing = false, dirty = false, signature = "";
+  function scope() {
+    return JSON.stringify([usingBle() ? state.bleDevice?.id || "ble" : api("/"),
+      state.latest?.uplink?.session, state.latest?.uplink?.relaySession]);
+  }
+  function refresh() {
+    const data = state.latest?.gpioButton;
+    const busy = state.busy || state.otaActive || state.latest?.selfTest?.active ||
+      state.latest?.routine?.active || state.latest?.geo?.active || state.latest?.dispenser?.dispensing ||
+      state.latest?.dispenser?.motor?.running || state.latest?.dispenser?.tmc?.running;
+    if (press && (press.scope !== scope() || state.otaActive)) stop();
+    const next = JSON.stringify([data?.pin, data?.availablePins]);
+    if (next !== signature && !dirty) {
+      signature = next;
+      pin.replaceChildren(new Option("Disabled", "-1"));
+      for (const number of data?.availablePins || []) pin.add(new Option("GPIO " + number, String(number)));
+      if (data?.pin >= 0 && ![...pin.options].some(option => option.value === String(data.pin)))
+        pin.add(new Option("GPIO " + data.pin, String(data.pin)));
+      pin.value = String(data?.pin ?? -1);
+    }
+    pin.disabled = !data || busy || !!press || releasing || !!state.latest?.dispenser?.armed;
+    save.disabled = pin.disabled || !!data?.active;
+    button.disabled = !data || data.pin < 0 || releasing ||
+      (!press && (busy || !!state.latest?.dispenser?.faulted || state.latest?.dispenser?.interlockOpen === false));
+    button.setAttribute("aria-pressed", String(!!press));
+    button.textContent = press ? "Release to stop" : "Hold to activate";
+    status.textContent = !data ? "Update controller firmware to use this button." : data.pin < 0
+      ? "Choose an unused GPIO and save." : "GPIO " + data.pin + (data.active ? " · HIGH / active" : press ? " · hold requested" : " · LOW / released");
+  }
+  function stop(send = true) {
+    const previous = press;
+    press = null; clearTimeout(timer);
+    if (previous && send) {
+      releasing = true;
+      void runCommand("ButtonRelease:" + previous.token, true)
+        .catch(error => log(error.message + " Hold signal will expire.", "warning"))
+        .finally(() => { releasing = false; refresh(); });
+    }
+    refresh();
+  }
+  async function renew(current) {
+    if (press !== current) return;
+    if (document.hidden || current.scope !== scope()) { stop(); return; }
+    try {
+      await runCommand("ButtonHold:" + current.token);
+      if (press === current) timer = setTimeout(() => renew(current), 250);
+    } catch (error) {
+      if (press === current) { log(error.message, "error"); stop(); }
+    }
+  }
+  function start(kind) {
+    if (press || releasing || button.disabled || document.hidden) return;
+    press = {token: rid().slice(0, 24), scope: scope(), kind};
+    refresh(); void renew(press);
+  }
+  pin.addEventListener("change", () => { dirty = true; });
+  save.addEventListener("click", () => withLock(async () => {
+    const value = Number(pin.value);
+    await runCommand("ButtonPin:" + (value < 0 ? "OFF" : value));
+    dirty = false; signature = ""; state.nextStateAt = 0;
+  }));
+  button.addEventListener("pointerdown", event => {
+    if (event.button !== 0) return;
+    event.preventDefault(); button.focus();
+    button.setPointerCapture(event.pointerId); start("pointer");
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"])
+    button.addEventListener(name, () => { if (press?.kind === "pointer") stop(); });
+  window.addEventListener("pointerup", () => { if (press?.kind === "pointer") stop(); });
+  button.addEventListener("keydown", event => {
+    if (event.code !== "Space" && event.code !== "Enter") return;
+    event.preventDefault(); if (!event.repeat) start(event.code);
+  });
+  window.addEventListener("keyup", event => { if (press?.kind === event.code) { event.preventDefault(); stop(); } });
+  button.addEventListener("blur", () => stop());
+  button.addEventListener("contextmenu", event => { event.preventDefault(); stop(); });
+  window.addEventListener("blur", () => stop());
+  window.addEventListener("pagehide", () => stop());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); });
+  return {refresh, stop};
+}
+
+gpioButton = installGpioButton();
 motorDriverControls = installMotorDriverControls();
 motorDriverControls.refresh();
 updateActions();

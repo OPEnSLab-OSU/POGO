@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "CommandRouter.h"
+#include "../util/TextUtil.h"
 
 namespace {
 
@@ -23,6 +24,7 @@ bool isEmergencyCommand(String line) {
     line.equalsIgnoreCase("DispenserDisarm") || line.equalsIgnoreCase("DispenserOff")
 #if APP_DRONE_DISPENSER_ADDON_ENABLED
     || line.equalsIgnoreCase("GPIO26:OFF")
+    || TextUtil::startsWithIgnoreCase(line, "ButtonRelease:")
 #endif
     ;
 }
@@ -124,6 +126,9 @@ void CommandDispatcher::service(uint8_t budget) {
       break;
     }
     const String line(command.line);
+    // A late hold renewal must never activate a released control.
+    if (TextUtil::startsWithIgnoreCase(line, "ButtonHold:") &&
+        static_cast<uint32_t>(millis() - command.queuedAtMs) >= 750) continue;
     const bool emergencyCommand = isEmergencyCommand(line);
     if (emergencyPending_.load(std::memory_order_acquire) && !emergencyCommand) {
       // An emergency producer may have raised the latch after this normal
@@ -364,6 +369,7 @@ bool CommandDispatcher::prepare(
   }
 
   destination.source = source;
+  destination.queuedAtMs = millis();
   copyCommandTextBounded(destination.requestId, sizeof(destination.requestId), requestId);
   copyCommandTextBounded(destination.line, sizeof(destination.line), normalized);
   return true;

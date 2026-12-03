@@ -272,6 +272,20 @@ PayloadProfileShow:fine
 future boots. Pulse and arming limits are optional; zero disables them.
 Profiles do not contain `Arm`, output state, or routines.
 
+## GPIO push button
+
+Under **GPIO push button**, disarm, choose an unused pin, and press **Save button
+pin**. Hold **Hold to activate** with a mouse, touch, Space, or Enter. The pin is
+HIGH while held and returns LOW on release. It works without arming and has no
+total hold-time limit. The assignment survives reboot; the output always boots LOW.
+Choose **Disabled** and save to release the assignment.
+
+This control is separate from the dispenser pins and their polarity. Pins already
+used by the payload, saved payload profiles, drivers, indicators, UART, or other
+reserved hardware cannot be assigned. Stop/disarm, an interlock closure, leaving
+the tab, or a lost hold signal releases it. The firmware requires a fresh renewal
+within one second. A GPIO controls a logic input; use a driver for powered loads.
+
 ## Saved timing routines
 
 Routines run without blocking `loop()` or the network task. They are fixed-size,

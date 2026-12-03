@@ -13,6 +13,34 @@ void tick(DispenserAddon &addon,RoutineEngine &engine,unsigned count){for(unsign
 
 int main(){
   Preferences::records.clear();testNow=0;EventBus events;DispenserAddon addon(events);addon.begin();
+  // Independent momentary GPIO: saved assignment, renewable hold, fail-closed tokens.
+  command(addon,"ButtonPin:13");assert(testModes[13]==OUTPUT&&testLevels[13]==LOW);
+  DispenserAddon buttonBoot(events);buttonBoot.begin();
+  assert(state(buttonBoot).find("\"gpioButton\":{\"pin\":13,\"active\":false")!=std::string::npos);
+  for(const char *bad:{"ButtonPin:26","ButtonPin:6","ButtonPin:9999999999","ButtonPin:-1"}) {
+    command(buttonBoot,bad);assert(state(buttonBoot).find("\"gpioButton\":{\"pin\":13")!=std::string::npos);
+  }
+  command(buttonBoot,"ButtonHold:first");assert(testLevels[13]==HIGH&&buttonBoot.isBusy());
+  for(unsigned i=0;i<3000;++i){testNow+=500;command(buttonBoot,"ButtonHold:first");buttonBoot.service();assert(testLevels[13]==HIGH);} // 25 minutes; no total limit.
+  buttonBoot.handleCommand("ButtonRelease:first",CommandSource::BLE,"wrong-owner");assert(testLevels[13]==HIGH);
+  command(buttonBoot,"ButtonRelease:first");assert(testLevels[13]==LOW&&!buttonBoot.isBusy());
+  command(buttonBoot,"ButtonHold:first");assert(testLevels[13]==LOW); // Delayed renewal after release.
+  command(buttonBoot,"ButtonHold:second");command(buttonBoot,"ButtonRelease:second");command(buttonBoot,"ButtonRelease:first");
+  command(buttonBoot,"ButtonHold:second");assert(testLevels[13]==LOW); // Old release cannot unseal a newer press.
+  command(buttonBoot,"ButtonRelease:early");command(buttonBoot,"ButtonHold:early");assert(testLevels[13]==LOW); // Release won admission race.
+  command(buttonBoot,"ButtonHold:timeout");testNow+=1000;buttonBoot.service();assert(testLevels[13]==LOW);
+  command(buttonBoot,"ButtonHold:timeout");assert(testLevels[13]==LOW);
+  command(buttonBoot,"ButtonHold:late");testNow+=1000;command(buttonBoot,"ButtonHold:late");assert(testLevels[13]==LOW); // Expired before service.
+  command(buttonBoot,"ButtonHold:stop");assert(testLevels[13]==HIGH);buttonBoot.stopAll(CommandSource::USB,"test");assert(testLevels[13]==LOW);
+  command(buttonBoot,"ButtonHold:stop");assert(testLevels[13]==LOW);
+  command(buttonBoot,"Arm");command(buttonBoot,"ButtonPin:14");assert(state(buttonBoot).find("\"gpioButton\":{\"pin\":13")!=std::string::npos);command(buttonBoot,"Disarm");
+  command(buttonBoot,"DispenserOutputs:26,13");assert(state(buttonBoot).find("\"pins\":[26]")!=std::string::npos);
+  testNow=UINT32_MAX-500;command(buttonBoot,"ButtonHold:wrap");testNow=498;buttonBoot.service();assert(testLevels[13]==HIGH);
+  testNow=499;buttonBoot.service();assert(testLevels[13]==LOW);
+  command(buttonBoot,"ButtonPin:OFF");assert(testModes[13]==INPUT&&testLevels[13]==LOW);
+  command(buttonBoot,"ButtonHold:disabled");assert(testLevels[13]==LOW);
+  DispenserAddon disabledBoot(events);disabledBoot.begin();assert(state(disabledBoot).find("\"gpioButton\":{\"pin\":-1")!=std::string::npos);
+  testNow=0;
   assert(state(addon).find("\"pins\":[26]")!=std::string::npos);assert(!addon.hasActiveOutput());
   command(addon,"DispenserOutputs:26,27,25");command(addon,"DispenserSave");
   assert(state(addon).find("\"pins\":[26,27,25]")!=std::string::npos);allInactive({26,27,25});

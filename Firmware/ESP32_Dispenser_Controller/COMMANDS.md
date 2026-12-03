@@ -52,6 +52,25 @@ Repeat counts accept 1–4294967295, with no total routine runtime cap.
 Send standalone stop/disarm commands
 separately from subsequent settings: a stop clears queued commands.
 
+## Momentary GPIO button
+
+`ButtonPin:<gpio>` saves an unused active-high GPIO assignment immediately;
+`ButtonPin:OFF` disables it. Configure while disarmed with outputs inactive.
+This independent setting is outside payload profiles and payload polarity.
+The output boots LOW and does not require Arm.
+
+`ButtonHold:<token>` starts or renews one press. Renew every 250 ms; the output
+returns LOW after 1000 ms without a renewal. Tokens contain 1–24 letters, digits,
+hyphens, or underscores. Use a new token for each press and the same transport
+for its renewals. `ButtonRelease:<token>` ends that press and acts as a priority
+queue barrier; send it separately from other commands. Recent closed tokens
+cannot restart on delayed renewals. Queued hold commands older than 750 ms are
+discarded. There is no total hold-duration cap while renewals continue.
+
+Stop/disarm, interlock closure, and OTA shutdown also release the button.
+The UI handles renewals and release on mouse/touch/keyboard cancellation,
+focus loss, or leaving the page. It does not add this manual action to routines.
+
 ## Dispenser configuration
 
 ```text

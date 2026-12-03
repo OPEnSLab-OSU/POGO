@@ -10,7 +10,7 @@
 
 // Primary hardware profile for the aircraft. This class deliberately exposes
 // application words (arm, dispense, stop) instead of raw GPIO writes. Every
-// activation is bounded and every reset starts disarmed with the output safe.
+// timed activation is bounded, holds require renewals, and every reset starts safe.
 class DispenserAddon : public DeviceAddon {
  public:
   explicit DispenserAddon(EventBus &events);
@@ -46,6 +46,19 @@ class DispenserAddon : public DeviceAddon {
  ) const override;
 
  private:
+  bool buttonCommand(const String &command, CommandSource source, const String &requestId);
+  bool buttonPinAvailable(int pin) const;
+  void releaseButton();
+  bool buttonTokenClosed(const String &token) const;
+  void closeButtonToken(const String &token);
+  char buttonClosedTokens_[8][25]{};
+  uint8_t buttonClosedCursor_ = 0;
+  int buttonPin_ = -1;
+  bool buttonActive_ = false;
+  String buttonToken_;
+  CommandSource buttonSource_ = CommandSource::INTERNAL;
+  uint32_t buttonRenewedAt_ = 0;
+
   struct StoredProfile {
     uint32_t magic;
     uint16_t version;
