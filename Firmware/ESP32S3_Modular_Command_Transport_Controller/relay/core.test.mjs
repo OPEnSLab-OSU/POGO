@@ -178,7 +178,8 @@ test('presence alone cannot admit commands, while Stop remains available',async(
 
 test('individual motor stops preserve separate queued targets; global stops retain priority', async () => {
   const {isPriorityStop} = await import('./core.mjs');
-  for (const body of ['StopAll','Disarm','DispenseStop','RoutineStop']) assert.equal(isPriorityStop(body),true,body);
+  for (const body of ['StopAll','Disarm','DispenseStop','RoutineStop','ButtonRelease:press-1']) assert.equal(isPriorityStop(body),true,body);
+  for (const body of ['ButtonHold:press-1','ButtonPin:13','ButtonRelease:', 'ButtonRelease:bad token']) assert.equal(isPriorityStop(body),false,body);
   for (const body of ['MotorStop','MotorStop:1','MotorCoast:4','TMCStop','TMCStop:2','TMCDisable:3']) assert.equal(isPriorityStop(body),false,body);
   const {relay,sent}=fixture();
   const first=relay.command('dc-stop','MotorStop:1');
